@@ -591,7 +591,18 @@ async function recordWebm(canvases, fps, onProgress) {
 // 704×1280 tiles is 18 MP, so large quilts can't be full-res H.264.
 const H264_MAX_MB = 24576; // H.264 level 5.2 max coded area (16×16 macroblocks)
 const H264 = "avc1.640034"; // High profile, level 5.2 (most permissive common level)
-const HEVC = ["hvc1.1.6.L93.B0", "hvc1.1.6.L120.B0"];
+// HEVC (H.265) is the only large-res codec that plays natively in BOTH
+// QuickTime and VLC. level_idc = level*30 (5.1->153, 5.2->156, 6.0->180, ...).
+// A 2816x6400@30fps quilt needs level 5.2+ (its ~540M luma samples/s exceeds
+// level 5.1's 534M cap), so we try 5.1..6.2 and let the real test-encode pick.
+const HEVC = [
+  "hvc1.1.6.L153.B0", // Main, level 5.1 (4K)
+  "hvc1.1.6.L156.B0", // Main, level 5.2 (handles 2816x6400@30fps)
+  "hvc1.1.6.L180.B0", // Main, level 6.0 (8K)
+  "hvc1.1.6.L183.B0", // Main, level 6.1 (8K)
+  "hvc1.1.6.L186.B0", // Main, level 6.2 (8K)
+];
+const AV1 = ["av01.0.08M.08", "av01.0.09H.08"]; // VLC + newer QuickTime
 const VP9 = "vp09.00.10.08";
 
 function familyOf(codec) {
@@ -646,11 +657,14 @@ async function pickPreviewConfig(W, H, fps) {
 }
 
 // Full-res download: prefer full-res codecs that play in QuickTime + VLC.
+// HEVC is the top choice (the only large-res codec native to both); AV1 and
+// VP9 are VLC-friendly fallbacks for browsers without a HEVC encoder.
 async function pickFullResConfig(W, H, fps) {
   const cands = [
-    [H264, W, H, 1],                  // 1) H.264 full-res (when the quilt fits)
-    ...HEVC.map((c) => [c, W, H, 1]),  // 2) HEVC full-res
-    [VP9, W, H, 1],                    // 3) VP9 full-res
+    [H264, W, H, 1],                   // 1) H.264 full-res (when the quilt fits)
+    ...HEVC.map((c) => [c, W, H, 1]),  // 2) HEVC full-res (QuickTime + VLC)
+    ...AV1.map((c) => [c, W, H, 1]),   // 3) AV1 full-res (VLC, newer QuickTime)
+    [VP9, W, H, 1],                    // 4) VP9 full-res (VLC)
   ];
   for (const [codec, w, h, scale] of cands) {
     if (await canEncode(codec, w, h, fps)) return { codec, family: familyOf(codec), scale, w, h };
