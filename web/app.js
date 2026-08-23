@@ -327,34 +327,23 @@ async function generate() {
 
     // 6. Quilt JSONs + composites ---------------------------------------------
     const useWebCodecs = "VideoEncoder" in window && window.Mp4Muxer;
-    let encoder = null, muxer = null, mp4Canvas = null;
-    let mp4Scale = 1, mp4W = tw * cols, mp4H = th * rows;
+    const W = tw * cols, H = th * rows;
     const webmCanvases = [];
+    let previewEnc = null, fullEnc = null;
     if (useWebCodecs) {
-      const { codec, family, scale, w, h } = await pickMp4Config(tw * cols, th * rows, fps);
-      mp4Scale = scale; mp4W = w; mp4H = h;
-      muxer = new Mp4Muxer.Muxer({
-        target: new Mp4Muxer.ArrayBufferTarget(),
-        video: { codec: family, width: w, height: h, frameRate: fps },
-        fastStart: "in-memory",
-      });
-      encoder = new VideoEncoder({
-        output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
-        error: (e) => log("Encoder error: " + e),
-      });
-      encoder.configure({
-        codec,
-        width: w,
-        height: h,
-        framerate: fps,
-        bitrate: Math.max(4_000_000, Math.round(w * h * fps / 60)),
-      });
-      // Reusable canvas for the downscaled MP4 preview (quilt PNGs stay full-res)
-      if (scale < 1) {
-        mp4Canvas = document.createElement("canvas");
-        mp4Canvas.width = w; mp4Canvas.height = h;
-      }
-      log(`MP4 codec: ${codec} @ ${w}×${h}${scale < 1 ? ` (preview scaled from ${tw * cols}×${th * rows})` : ""}`);
+      // A lightweight H.264 preview for the <video>, and a full-res MP4 for the
+      // download. Share one encoder when the two configs match (small quilts
+      // that fit H.264 full-res), so we don't encode twice for no reason.
+      const previewCfg = await pickPreviewConfig(W, H, fps);
+      const fullCfg = await pickFullResConfig(W, H, fps);
+      previewEnc = makeEncoder(previewCfg, fps);
+      const same = previewCfg.codec === fullCfg.codec &&
+        previewCfg.w === fullCfg.w && previewCfg.h === fullCfg.h;
+      fullEnc = same ? previewEnc : makeEncoder(fullCfg, fps);
+      log(`Preview:  ${previewCfg.codec} @ ${previewCfg.w}×${previewCfg.h}` +
+          (previewCfg.scale < 1 ? ` (scaled from ${W}×${H})` : " (full-res)"));
+      log(`Download: ${fullCfg.codec} @ ${fullCfg.w}×${fullCfg.h}` +
+          (fullCfg.scale < 1 ? ` (scaled from ${W}×${H})` : " (full-res)"));
     } else {
       log("WebCodecs unavailable — falling back to MediaRecorder (webm)");
     }
@@ -398,19 +387,12 @@ async function generate() {
         catch { compBlob = await canvasToBlob(canvas, "image/png"); }
         await writer.write(`quilt_frames/frame_${pad5(f)}.png`, compBlob);
       }
-      // feed MP4 (draw into the downscaled preview canvas when the quilt is
-      // larger than H.264's level limit; the full-res `canvas` above is the
-      // one saved as the quilt PNG)
+      // feed MP4(s): the full-res `canvas` above is the one saved as the quilt
+      // PNG; each encoder downscales internally if its config is smaller.
       if (useWebCodecs) {
-        let src = canvas;
-        if (mp4Canvas) {
-          mp4Canvas.getContext("2d", { alpha: false }).drawImage(canvas, 0, 0, mp4W, mp4H);
-          src = mp4Canvas;
-        }
-        const vf = new VideoFrame(src, { timestamp: (f - 1) * 1e6 / fps, duration: 1e6 / fps });
-        encoder.encode(vf, { keyFrame: f % Math.max(1, Math.round(fps / 2)) === 1 });
-        vf.close();
-        while (encoder.encodeQueueSize > 10) await sleep(2);
+        previewEnc.feed(canvas, f);
+        if (fullEnc !== previewEnc) fullEnc.feed(canvas, f);
+        while (previewEnc.queue > 10 || (fullEnc !== previewEnc && fullEnc.queue > 10)) await sleep(2);
       } else {
         webmCanvases.push(canvas);
       }
@@ -420,25 +402,26 @@ async function generate() {
 
     // 7. Encode MP4 / webm -----------------------------------------------------
     const mp4Name = `${base}_quilt_qs${cols}x${rows}a${aspect.toFixed(4)}` + (useWebCodecs ? ".mp4" : ".webm");
-    let videoBlob, videoMime;
+    let videoBlob, videoMime, previewBlob, previewMime, mp4W = W, mp4H = H, previewW = W, previewH = H;
     if (useWebCodecs) {
       const tFlush = performance.now();
-      await encoder.flush();
-      muxer.finalize();
-      const buf = muxer.target.buffer;
-      videoBlob = new Blob([buf], { type: "video/mp4" });
-      videoMime = "video/mp4";
-      log(`MP4 written: ${mp4Name} (${(videoBlob.size / 1e6).toFixed(1)} MB) — flush ${((performance.now() - tFlush) / 1000).toFixed(1)}s`);
+      videoBlob = await fullEnc.finish();                 // full-res download
+      previewBlob = fullEnc === previewEnc ? videoBlob : await previewEnc.finish();
+      videoMime = "video/mp4"; previewMime = "video/mp4";
+      mp4W = fullEnc.cfg.w; mp4H = fullEnc.cfg.h;
+      previewW = previewEnc.cfg.w; previewH = previewEnc.cfg.h;
+      log(`MP4 written: ${mp4Name} (${(videoBlob.size / 1e6).toFixed(1)} MB @ ${mp4W}×${mp4H}) — flush ${((performance.now() - tFlush) / 1000).toFixed(1)}s`);
     } else {
       videoBlob = await recordWebm(webmCanvases, fps, (d, t) => setProgress(86 + (d / t) * 12, `Recording ${d}/${t}`));
       videoMime = "video/webm";
+      previewBlob = videoBlob; previewMime = "video/webm";
       log(`WebM written: ${mp4Name} (${(videoBlob.size / 1e6).toFixed(1)} MB)`);
     }
-    await writer.write(mp4Name, videoBlob);
+    await writer.write(mp4Name, videoBlob);   // full-res MP4 to disk / ZIP
 
     setProgress(100, "Done");
     log(`✓ Done — ${nFrames} quilts + ${mp4Name}`);
-    showResults({ mp4Name, videoBlob, videoMime, nFrames, cols, rows, tw, th, fps, base });
+    showResults({ mp4Name, videoBlob, videoMime, previewBlob, previewMime, mp4W, mp4H, previewW, previewH, nFrames, cols, rows, tw, th, fps, base });
   } catch (err) {
     log("ERROR: " + (err.stack || err));
     $("statusText").innerHTML = `<span class="err">Error: ${err.message}</span>`;
@@ -598,13 +581,18 @@ async function recordWebm(canvases, fps, onProgress) {
 }
 
 // ------------------------------------------------------------------- codec --
-// The MP4 is a preview of the quilt frames. For it to play in QuickTime AND
-// VLC (and everything else), H.264-in-MP4 is the safest choice. But H.264 caps
-// the coded area at ~9.4 MP/frame (level 6.2); a 4×5 quilt of 704×1280 tiles is
-// 18 MP, so it exceeds even the top level. Strategy: prefer H.264 at full res,
-// then HEVC at full res, then H.264 *downscaled* to fit level 5.2 (~6.3 MP),
-// then VP9. The quilt PNG composites always stay full-res.
+// Two MP4s are produced:
+//   * a lightweight *preview* (H.264, downscaled to fit level 5.2 when the
+//     quilt is large) for the on-page <video>, and
+//   * a *full-resolution* MP4 for the download link, preferring codecs that
+//     stay full-res and still play in QuickTime + VLC (H.264, then HEVC, then
+//     VP9). The quilt PNG composites are always full-res either way.
+// H.264 caps the coded area at ~6.3 MP/frame (level 5.2); a 4×5 quilt of
+// 704×1280 tiles is 18 MP, so large quilts can't be full-res H.264.
 const H264_MAX_MB = 24576; // H.264 level 5.2 max coded area (16×16 macroblocks)
+const H264 = "avc1.640034"; // High profile, level 5.2 (most permissive common level)
+const HEVC = ["hvc1.1.6.L93.B0", "hvc1.1.6.L120.B0"];
+const VP9 = "vp09.00.10.08";
 
 function familyOf(codec) {
   return codec.startsWith("avc") ? "avc"
@@ -638,45 +626,96 @@ async function canEncode(codec, w, h, fps) {
   } catch { return false; }
 }
 
-async function pickMp4Config(W, H, fps) {
+// Downscale dimensions to fit H.264 level 5.2's coded-area limit.
+function h264Downscale(W, H) {
   const mb = (w, h) => Math.ceil(w / 16) * Math.ceil(h / 16);
   const even = (x) => Math.max(2, Math.floor(x / 2) * 2);
+  if (mb(W, H) <= H264_MAX_MB) return { w: W, h: H, scale: 1 };
+  const s = Math.sqrt(H264_MAX_MB / mb(W, H)) * 0.98;
+  let w = even(W * s), h = even(H * s);
+  while (mb(w, h) > H264_MAX_MB) { w = even(w - 16); h = even(h - 16); }
+  return { w, h, scale: w / W };
+}
 
-  // H.264 target size: full res if it fits level 5.2, else downscaled to fit.
-  let h264W = W, h264H = H;
-  if (mb(W, H) > H264_MAX_MB) {
-    const s = Math.sqrt(H264_MAX_MB / mb(W, H)) * 0.98;
-    h264W = even(W * s); h264H = even(H * s);
-    while (mb(h264W, h264H) > H264_MAX_MB) { h264W = even(h264W - 16); h264H = even(h264H - 16); }
-  }
-  const h264Scale = h264W / W;
+// Preview: always H.264 — the most universally playable, and small. Full-res
+// when the quilt fits level 5.2, otherwise downscaled.
+async function pickPreviewConfig(W, H, fps) {
+  if (await canEncode(H264, W, H, fps)) return { codec: H264, family: "avc", scale: 1, w: W, h: H };
+  const d = h264Downscale(W, H);
+  return { codec: H264, family: "avc", scale: d.scale, w: d.w, h: d.h };
+}
 
-  const H264 = "avc1.640034"; // High profile, level 5.2 (most permissive common level)
-  const HEVC = ["hvc1.1.6.L93.B0", "hvc1.1.6.L120.B0"];
-  const VP9 = "vp09.00.10.08";
-
+// Full-res download: prefer full-res codecs that play in QuickTime + VLC.
+async function pickFullResConfig(W, H, fps) {
   const cands = [
-    [H264, W, H, 1],                 // 1) H.264 full-res
-    ...HEVC.map((c) => [c, W, H, 1]), // 2) HEVC full-res
-    [H264, h264W, h264H, h264Scale],  // 3) H.264 downscaled to fit level 5.2
-    [VP9, W, H, 1],                   // 4) VP9 full-res
+    [H264, W, H, 1],                  // 1) H.264 full-res (when the quilt fits)
+    ...HEVC.map((c) => [c, W, H, 1]),  // 2) HEVC full-res
+    [VP9, W, H, 1],                    // 3) VP9 full-res
   ];
-
   for (const [codec, w, h, scale] of cands) {
-    if (await canEncode(codec, w, h, fps)) {
-      return { codec, family: familyOf(codec), scale, w, h };
-    }
+    if (await canEncode(codec, w, h, fps)) return { codec, family: familyOf(codec), scale, w, h };
   }
-  throw new Error("No supported video codec found");
+  // Last resort: H.264 downscaled (not full-res, but plays everywhere).
+  const d = h264Downscale(W, H);
+  return { codec: H264, family: "avc", scale: d.scale, w: d.w, h: d.h };
+}
+
+// Bundle a muxer + encoder + (optional) downscale canvas behind one API.
+function makeEncoder(cfg, fps) {
+  const muxer = new Mp4Muxer.Muxer({
+    target: new Mp4Muxer.ArrayBufferTarget(),
+    video: { codec: cfg.family, width: cfg.w, height: cfg.h, frameRate: fps },
+    fastStart: "in-memory",
+  });
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    error: (e) => log("Encoder error: " + e),
+  });
+  encoder.configure({
+    codec: cfg.codec,
+    width: cfg.w,
+    height: cfg.h,
+    framerate: fps,
+    bitrate: Math.max(4_000_000, Math.round(cfg.w * cfg.h * fps / 60)),
+  });
+  let canvas = null;
+  if (cfg.scale < 1) {
+    canvas = document.createElement("canvas");
+    canvas.width = cfg.w; canvas.height = cfg.h;
+  }
+  return {
+    cfg,
+    get queue() { return encoder.encodeQueueSize; },
+    feed(frameCanvas, f) {
+      let src = frameCanvas;
+      if (canvas) {
+        canvas.getContext("2d", { alpha: false }).drawImage(frameCanvas, 0, 0, cfg.w, cfg.h);
+        src = canvas;
+      }
+      const vf = new VideoFrame(src, { timestamp: (f - 1) * 1e6 / fps, duration: 1e6 / fps });
+      encoder.encode(vf, { keyFrame: f % Math.max(1, Math.round(fps / 2)) === 1 });
+      vf.close();
+    },
+    async finish() {
+      await encoder.flush();
+      muxer.finalize();
+      encoder.close();
+      return new Blob([muxer.target.buffer], { type: "video/mp4" });
+    },
+  };
 }
 
 // ----------------------------------------------------------------- results --
-function showResults({ mp4Name, videoBlob, videoMime, nFrames, cols, rows, tw, th, fps, base }) {
+function showResults({ mp4Name, videoBlob, videoMime, previewBlob, previewMime, mp4W, mp4H, previewW, previewH, nFrames, cols, rows, tw, th, fps, base }) {
   $("results").classList.remove("hidden");
   const preview = $("mp4Preview");
-  preview.src = URL.createObjectURL(videoBlob);
+  preview.src = URL.createObjectURL(previewBlob);   // lightweight preview for the <video>
+  const fullUrl = URL.createObjectURL(videoBlob);   // full-res download
+  const fullRes = mp4W >= cols * tw && mp4H >= rows * th;
   $("mp4Meta").textContent =
-    `${mp4Name} — ${cols * tw}×${rows * th}, ${fps} fps, ${nFrames} frames, ${(videoBlob.size / 1e6).toFixed(1)} MB`;
+    `Download: ${mp4W}×${mp4H}, ${fps} fps, ${nFrames} frames, ${(videoBlob.size / 1e6).toFixed(1)} MB` +
+    (fullRes ? " (full-res)" : " (MP4 downscaled; quilt PNGs are full-res)") +
+    (previewBlob !== videoBlob ? `  ·  on-page preview ${previewW}×${previewH}` : "");
   const links = $("resultLinks");
   links.innerHTML = "";
   const addLink = (label, href, download) => {
@@ -684,7 +723,13 @@ function showResults({ mp4Name, videoBlob, videoMime, nFrames, cols, rows, tw, t
     a.href = href; a.textContent = label; a.download = download || "";
     links.appendChild(a);
   };
-  addLink("⬇ " + mp4Name, preview.src, mp4Name);
+  // Primary download = the full-res MP4 (the deliverable)
+  addLink("⬇ " + mp4Name + (fullRes ? "" : " (downscaled)"), fullUrl, mp4Name);
+  // If the on-page preview is a separate (smaller) file, offer it too
+  if (previewBlob !== videoBlob) {
+    const prevName = mp4Name.replace(/\.mp4$/, "_preview.mp4");
+    addLink("⬇ " + prevName, preview.src, prevName);
+  }
   if (state.outHandle) {
     const d = document.createElement("span");
     d.className = "ok";
