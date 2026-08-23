@@ -13,6 +13,6 @@ for d in "$HOME/miniconda3/bin" "$HOME/anaconda3/bin" /usr/bin; do
   fi
 done
 
-python3 -c "import fastapi, uvicorn, PIL" 2>/dev/null || pip install fastapi uvicorn pillow
+python3 -c "import fastapi, uvicorn, PIL" 2>/dev/null || pip install -r requirements.txt
 
 exec python3 server.py

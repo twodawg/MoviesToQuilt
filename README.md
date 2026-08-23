@@ -15,7 +15,7 @@ bottom→top — the Looking Glass standard). It writes:
 
 ## Requirements
 
-- Python 3.10+ with `fastapi`, `uvicorn`, `pillow`
+- Python 3.10+ — `pip install -r requirements.txt` (installs `fastapi`, `uvicorn`, `pillow`)
 - `ffmpeg` + `ffprobe` on PATH (e.g. `conda install -c conda-forge ffmpeg` or `brew install ffmpeg`)
 
 ## Run

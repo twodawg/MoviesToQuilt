@@ -1,0 +1,5 @@
+# Python deps for the local server version (server.py).
+# ffmpeg/ffprobe are external binaries — see run.sh for PATH setup.
+fastapi>=0.141
+uvicorn>=0.52
+pillow>=12.3
