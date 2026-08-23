@@ -47,7 +47,7 @@ Then open http://localhost:8321 and point it at your video folder
 <output>/
 ├── frames/<video_stem>/frame_00001.jpg   # extracted frames (referenced by quilt JSONs)
 ├── quilts/frame_00001.json               # Looking Glass quilt per frame
-├── quilt_frames/frame_00001.png          # composite grid image per frame
+├── quilt_frames/frame_00001.png          # composite grid image per frame (.jpg in the web build)
 └── dense_quilt_qs4x5a0.5500.mp4          # the quilt video
 ```
 
@@ -87,6 +87,12 @@ you pick.
   VLC-friendly fallbacks for browsers without a HEVC encoder). The quilt PNG
   composites and the per-frame `frames/` are always full-resolution, so the
   Looking Glass output is unaffected.
+- **Download all (ZIP):** bundles every frame, quilt JSON, composite, and the
+  MP4 into one archive. It uses **STORE** compression (no re-compressing the
+  already-compressed JPG/PNG/MP4) and **JPEG composites** (the full-res quilt
+  stills, ~10× smaller than PNG), so even a 20-video project (~0.8 GB) zips in
+  seconds instead of hanging. A live percentage shows on the button while it
+  builds.
 
 ### Browser vs. local-server version
 

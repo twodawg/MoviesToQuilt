@@ -380,12 +380,15 @@ async function generate() {
         tiles[p].close?.();
       }
       if (params.keepComposites) {
-        let compBlob = await canvasToBlob(canvas, "image/png");
+        // Composites are the full-res quilt as a single image — large. JPEG keeps
+        // the ZIP small (PNG would be ~10x bigger); the MP4 is unaffected (it's
+        // encoded from the canvas, not this blob).
+        let compBlob = await canvasToBlob(canvas, "image/jpeg", 0.9);
         // Rare under heavy memory pressure: the blob's backing store can fail to
         // read later (NotReadableError). Verify it now and re-encode once if needed.
         try { await compBlob.arrayBuffer(); }
-        catch { compBlob = await canvasToBlob(canvas, "image/png"); }
-        await writer.write(`quilt_frames/frame_${pad5(f)}.png`, compBlob);
+        catch { compBlob = await canvasToBlob(canvas, "image/jpeg", 0.9); }
+        await writer.write(`quilt_frames/frame_${pad5(f)}.jpg`, compBlob);
       }
       // feed MP4(s): the full-res `canvas` above is the one saved as the quilt
       // PNG; each encoder downscales internally if its config is smaller.
@@ -758,11 +761,19 @@ function showResults({ mp4Name, videoBlob, videoMime, previewBlob, previewMime, 
       const zip = new JSZip();
       const root = zip.folder(base + "_quilt");
       for (const [path, val] of state.results) root.file(path, val);
-      const blob = await zip.generateAsync({ type: "blob" });
+      // STORE (no re-compression): the JPG/PNG/MP4 are already compressed, so
+      // DEFLATE would be slow + memory-heavy for little size gain. This is what
+      // made the old ZIP feel "stuck" on large projects.
+      const blob = await zip.generateAsync({
+        type: "blob",
+        compression: "STORE",
+        onUpdate: (m) => { zipBtn.textContent = `Zipping… ${Math.round(m.percent)}%`; },
+      });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = base + "_quilt.zip";
       a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
       zipBtn.disabled = false; zipBtn.textContent = "⬇ Download all (ZIP)";
     };
     links.appendChild(zipBtn);
