@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.pyc
+
+# Local server runtime state
+.jobs/
+
+# Generated output (server-version runs, e.g. the Alysa project)
+Inverse_Alysa/
+dense_quilt/
+sparse_quilt/

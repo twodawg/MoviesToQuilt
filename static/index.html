@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MoviesToQuilt — Looking Glass quilt builder</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #161b23; --panel2: #1c2330; --border: #2a3342;
+    --text: #e6ebf2; --dim: #8b98ab; --accent: #4f8cff; --accent2: #34d399;
+    --warn: #fbbf24; --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 28px 20px 80px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h1 .sub { color: var(--dim); font-weight: 400; font-size: 15px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 28px 0 10px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+  label { display: block; font-size: 13px; color: var(--dim); margin: 12px 0 4px; }
+  input[type=text], input[type=number] {
+    width: 100%; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-size: 14px;
+  }
+  input[type=number] { width: 90px; }
+  input:focus { outline: none; border-color: var(--accent); }
+  button {
+    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+    padding: 9px 18px; font-size: 14px; font-weight: 600; cursor: pointer;
+  }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.ghost { background: transparent; border: 1px solid var(--border); color: var(--dim); font-weight: 500; }
+  .row { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; }
+  .row > div { flex: 0 0 auto; }
+  .grow { flex: 1 1 260px; }
+  .hint { font-size: 12px; color: var(--dim); margin-top: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+  th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--dim); font-weight: 500; }
+  .badge { display: inline-block; background: var(--panel2); border: 1px solid var(--border);
+           border-radius: 6px; padding: 2px 8px; font-size: 12px; color: var(--dim); }
+  .warn { color: var(--warn); } .err { color: var(--err); } .ok { color: var(--accent2); }
+  .progress { height: 10px; background: var(--panel2); border-radius: 6px; overflow: hidden; margin: 10px 0 6px; }
+  .progress > div { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .4s; }
+  #log { background: #0a0d12; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+         font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; color: #9fb0c8;
+         max-height: 220px; overflow-y: auto; margin-top: 10px; white-space: pre-wrap; }
+  .radio-row { display: flex; gap: 18px; margin-top: 4px; }
+  .radio-row label { display: flex; gap: 7px; align-items: center; margin: 0; font-size: 14px; color: var(--text); cursor: pointer; }
+  video { width: 100%; max-height: 480px; border-radius: 10px; background: #000; margin-top: 10px; }
+  .results-grid { display: flex; gap: 16px; flex-wrap: wrap; }
+  .results-grid .card { flex: 1 1 300px; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .hidden { display: none; }
+  .check { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: 14px; cursor: pointer; }
+  .check input { accent-color: var(--accent); }
+  .big { font-size: 16px; padding: 12px 26px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>MoviesToQuilt <span class="sub">— every video frame becomes a Looking Glass quilt</span></h1>
+
+  <h2>1 · Video folder</h2>
+  <div class="card">
+    <div class="row">
+      <div class="grow">
+        <label for="folder">Folder containing the videos</label>
+        <input type="text" id="folder" value="~/Downloads/Front/fdanyone/Alysa/videos/dense" spellcheck="false">
+        <div class="hint">Path on the machine running this server. <code>~</code> is expanded.</div>
+      </div>
+      <button id="scanBtn" onclick="scan()">Scan</button>
+    </div>
+    <div id="scanInfo" class="hint" style="margin-top:10px"></div>
+    <div id="videoTableWrap" class="hidden">
+      <table id="videoTable">
+        <thead><tr><th>#</th><th>Video</th><th>Resolution</th><th>fps</th><th>Frames</th><th>Duration</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="videoWarnings" class="hint" style="margin-top:8px"></div>
+    </div>
+  </div>
+
+  <h2>2 · Quilt settings</h2>
+  <div class="card">
+    <div class="row">
+      <div>
+        <label>Grid (tiles per quilt)</label>
+        <div class="radio-row" style="flex-direction:column; align-items:flex-start; gap:6px">
+          <label><input type="radio" name="grid" value="auto" checked onchange="gridModeChanged()"> Auto (fit video count)</label>
+          <label><input type="radio" name="grid" value="manual" onchange="gridModeChanged()"> Manual</label>
+        </div>
+      </div>
+      <div id="manualGrid" class="hidden">
+        <label>Columns × Rows</label>
+        <div class="row" style="align-items:center">
+          <input type="number" id="cols" min="1" max="32" value="4">
+          <span style="color:var(--dim)">×</span>
+          <input type="number" id="rows" min="1" max="32" value="5">
+          <span class="badge" id="gridSlots">20 tiles</span>
+        </div>
+      </div>
+      <div>
+        <label>Quilt placement order</label>
+        <div class="radio-row">
+          <label><input type="radio" name="order" value="asc" checked> Alphabetical (video 1 → last)</label>
+          <label><input type="radio" name="order" value="desc"> Inverse (last → video 1)</label>
+        </div>
+        <div class="hint">Alphabetical: video 1 sits at the bottom-left tile, video N at the top-right. Inverse reverses the placement.</div>
+      </div>
+      <div>
+        <label>Tile scale</label>
+        <input type="number" id="scale" min="0.1" max="1" step="0.05" value="1">
+        <div class="hint">Each video frame is scaled to this fraction of its native size before tiling.</div>
+      </div>
+      <div>
+        <label>Output folder</label>
+        <input type="text" id="output" placeholder="(default: &lt;video folder&gt;_quilt)" spellcheck="false" style="width:280px">
+      </div>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <div>
+        <label>Frame format</label>
+        <div class="radio-row">
+          <label><input type="radio" name="tilefmt" value="jpg" checked> JPG (small)</label>
+          <label><input type="radio" name="tilefmt" value="png"> PNG (lossless)</label>
+        </div>
+      </div>
+      <div id="jpegQWrap">
+        <label>JPG quality</label>
+        <input type="number" id="jpegq" min="70" max="100" value="92">
+      </div>
+      <div>
+        <label>Output fps</label>
+        <input type="number" id="fps" min="1" max="120" step="0.001" value="" placeholder="auto">
+        <div class="hint">Leave empty to match the first video.</div>
+      </div>
+    </div>
+    <label class="check"><input type="checkbox" id="keepFrames" checked> Keep extracted frames (quilt JSONs reference these files)</label>
+    <label class="check"><input type="checkbox" id="keepComposites" checked> Keep composite quilt images (quilt_frames/)</label>
+    <label class="check"><input type="checkbox" id="relPaths"> Quilt JSON paths relative to output folder (default: absolute)</label>
+  </div>
+
+  <h2>3 · Generate</h2>
+  <div class="card">
+    <button class="big" id="genBtn" onclick="generate()">Generate quilts + MP4</button>
+    <span id="statusText" class="hint" style="margin-left:14px"></span>
+    <div id="progressWrap" class="hidden">
+      <div class="progress"><div id="progressFill"></div></div>
+      <div id="log"></div>
+    </div>
+  </div>
+
+  <h2>Results</h2>
+  <div id="results" class="hidden">
+    <div class="results-grid">
+      <div class="card">
+        <strong>Quilt video</strong>
+        <video id="mp4Preview" controls></video>
+        <div class="hint" id="mp4Meta"></div>
+        <div style="margin-top:10px; display:flex; gap:10px; flex-wrap:wrap">
+          <a id="mp4Download" href="#">Download MP4</a>
+          <a id="firstQuilt" href="#">First quilt JSON</a>
+          <button class="ghost" onclick="openFolder()">Open output folder</button>
+        </div>
+      </div>
+      <div class="card">
+        <strong>Summary</strong>
+        <div id="summary" style="font-size:14px; margin-top:8px; line-height:2"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let lastJobId = null;
+let pollTimer = null;
+let scanned = null;
+
+function $(id) { return document.getElementById(id); }
+
+async function scan() {
+  const folder = $("folder").value.trim();
+  if (!folder) return;
+  $("scanBtn").disabled = true;
+  $("scanInfo").textContent = "Scanning…";
+  try {
+    const r = await fetch("/api/scan", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folder })
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    scanned = data;
+    renderVideos(data);
+  } catch (e) {
+    $("scanInfo").innerHTML = `<span class="err">✗ ${e.message}</span>`;
+  } finally {
+    $("scanBtn").disabled = false;
+  }
+}
+
+function renderVideos(data) {
+  const tb = document.querySelector("#videoTable tbody");
+  tb.innerHTML = "";
+  data.videos.forEach((v, i) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${i + 1}</td><td>${v.name}</td><td>${v.width}×${v.height}</td>
+      <td>${v.fps}</td><td>${v.frames}</td><td>${v.duration.toFixed(2)}s</td>`;
+    tb.appendChild(tr);
+  });
+  $("videoTableWrap").classList.remove("hidden");
+  const g = data.grid_suggestion;
+  let html = `${data.videos.length} videos found. Suggested grid: <span class="ok">${g[0]}×${g[1]}</span>`;
+  const frames = new Set(data.videos.map(v => v.frames));
+  const res = new Set(data.videos.map(v => v.width + "x" + v.height));
+  if (frames.size > 1) html += ` · <span class="warn">frame counts differ (using min)</span>`;
+  if (res.size > 1) html += ` · <span class="warn">mixed resolutions (scaled to first)</span>`;
+  $("scanInfo").innerHTML = html;
+  // prefill manual grid with suggestion
+  $("cols").value = g[0]; $("rows").value = g[1];
+  updateGridSlots();
+}
+
+function gridModeChanged() {
+  const manual = document.querySelector('input[name=grid]:checked').value === "manual";
+  $("manualGrid").classList.toggle("hidden", !manual);
+  updateGridSlots();
+}
+function updateGridSlots() {
+  const c = parseInt($("cols").value || 0), r = parseInt($("rows").value || 0);
+  $("gridSlots").textContent = `${c * r} tiles`;
+}
+$("cols").addEventListener("input", updateGridSlots);
+$("rows").addEventListener("input", updateGridSlots);
+
+async function generate() {
+  const body = {
+    folder: $("folder").value.trim(),
+    output: $("output").value.trim(),
+    grid: document.querySelector('input[name=grid]:checked').value,
+    cols: parseInt($("cols").value), rows: parseInt($("rows").value),
+    order: document.querySelector('input[name=order]:checked').value,
+    scale: parseFloat($("scale").value || "1"),
+    tile_format: document.querySelector('input[name=tilefmt]:checked').value,
+    jpeg_quality: parseInt($("jpegq").value),
+    fps: $("fps").value ? parseFloat($("fps").value) : null,
+    keep_frames: $("keepFrames").checked,
+    keep_composites: $("keepComposites").checked,
+    relative_paths: $("relPaths").checked,
+  };
+  $("genBtn").disabled = true;
+  $("results").classList.add("hidden");
+  $("progressWrap").classList.remove("hidden");
+  $("log").textContent = "";
+  $("statusText").textContent = "Starting…";
+  try {
+    const r = await fetch("/api/generate", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    lastJobId = data.job_id;
+    pollJob();
+  } catch (e) {
+    $("statusText").innerHTML = `<span class="err">✗ ${e.message}</span>`;
+    $("genBtn").disabled = false;
+  }
+}
+
+async function pollJob() {
+  if (!lastJobId) return;
+  try {
+    const r = await fetch(`/api/job/${lastJobId}`);
+    const j = await r.json();
+    $("progressFill").style.width = j.pct + "%";
+    $("statusText").textContent = j.message;
+    $("log").textContent = j.logs.slice(-60).join("\n");
+    $("log").scrollTop = $("log").scrollHeight;
+    if (j.status === "running") {
+      pollTimer = setTimeout(pollJob, 900);
+    } else {
+      $("genBtn").disabled = false;
+      if (j.status === "done") showResults(j);
+      else $("statusText").innerHTML = `<span class="err">✗ ${j.message}</span>`;
+    }
+  } catch (e) {
+    $("statusText").innerHTML = `<span class="err">✗ ${e.message}</span>`;
+    $("genBtn").disabled = false;
+  }
+}
+
+function showResults(j) {
+  const res = j.results;
+  const base = `/api/download/${lastJobId}/`;
+  $("mp4Preview").src = base + encodeURIComponent(res.mp4_name);
+  $("mp4Download").href = base + encodeURIComponent(res.mp4_name);
+  $("firstQuilt").href = base + "quilts/frame_00001.json";
+  $("mp4Meta").textContent = `${res.mp4_name} — ${res.frames} frames @ ${res.fps} fps`;
+  $("summary").innerHTML = [
+    `Videos: <b>${res.video_count}</b>`,
+    `Quilts: <b>${res.quilt_count}</b> (one per frame)`,
+    `Grid: <b>${res.grid.cols}×${res.grid.rows}</b> (${res.grid.slots} tiles), tile ${res.tile.width}×${res.tile.height}`,
+    `Order: <b>${res.order === "asc" ? "alphabetical" : "inverse alphabetical"}</b>`,
+    `Output: <code>${res.output}</code>`,
+    `<div class="hint">frames/ — extracted video frames · quilts/ — Looking Glass JSON · quilt_frames/ — composite images</div>`,
+  ].join("<br>");
+  $("results").classList.remove("hidden");
+  $("results").scrollIntoView({ behavior: "smooth" });
+}
+
+async function openFolder() {
+  await fetch(`/api/open_folder/${lastJobId}`);
+}
+
+// auto-scan on load if folder is set
+scan();
+</script>
+</body>
+</html>
