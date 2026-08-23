@@ -327,19 +327,15 @@ async function generate() {
 
     // 6. Quilt JSONs + composites ---------------------------------------------
     const useWebCodecs = "VideoEncoder" in window && window.Mp4Muxer;
-    let encoder = null, muxer = null;
+    let encoder = null, muxer = null, mp4Canvas = null;
+    let mp4Scale = 1, mp4W = tw * cols, mp4H = th * rows;
     const webmCanvases = [];
     if (useWebCodecs) {
-      const codec = await pickCodec(tw * cols, th * rows);
-      // mp4-muxer wants the codec *family*; the full string goes to VideoEncoder
-      const family = codec.startsWith("avc") ? "avc"
-        : codec.startsWith("hev") || codec.startsWith("hvc") ? "hevc"
-        : codec.startsWith("vp") ? "vp9"
-        : codec.startsWith("av") ? "av1"
-        : "avc";
+      const { codec, family, scale, w, h } = await pickMp4Config(tw * cols, th * rows, fps);
+      mp4Scale = scale; mp4W = w; mp4H = h;
       muxer = new Mp4Muxer.Muxer({
         target: new Mp4Muxer.ArrayBufferTarget(),
-        video: { codec: family, width: tw * cols, height: th * rows, frameRate: fps },
+        video: { codec: family, width: w, height: h, frameRate: fps },
         fastStart: "in-memory",
       });
       encoder = new VideoEncoder({
@@ -348,12 +344,17 @@ async function generate() {
       });
       encoder.configure({
         codec,
-        width: tw * cols,
-        height: th * rows,
+        width: w,
+        height: h,
         framerate: fps,
-        bitrate: Math.max(4_000_000, Math.round((tw * cols) * (th * rows) * fps / 60)),
+        bitrate: Math.max(4_000_000, Math.round(w * h * fps / 60)),
       });
-      log(`MP4 codec: ${codec}`);
+      // Reusable canvas for the downscaled MP4 preview (quilt PNGs stay full-res)
+      if (scale < 1) {
+        mp4Canvas = document.createElement("canvas");
+        mp4Canvas.width = w; mp4Canvas.height = h;
+      }
+      log(`MP4 codec: ${codec} @ ${w}×${h}${scale < 1 ? ` (preview scaled from ${tw * cols}×${th * rows})` : ""}`);
     } else {
       log("WebCodecs unavailable — falling back to MediaRecorder (webm)");
     }
@@ -397,9 +398,16 @@ async function generate() {
         catch { compBlob = await canvasToBlob(canvas, "image/png"); }
         await writer.write(`quilt_frames/frame_${pad5(f)}.png`, compBlob);
       }
-      // feed MP4
+      // feed MP4 (draw into the downscaled preview canvas when the quilt is
+      // larger than H.264's level limit; the full-res `canvas` above is the
+      // one saved as the quilt PNG)
       if (useWebCodecs) {
-        const vf = new VideoFrame(canvas, { timestamp: (f - 1) * 1e6 / fps, duration: 1e6 / fps });
+        let src = canvas;
+        if (mp4Canvas) {
+          mp4Canvas.getContext("2d", { alpha: false }).drawImage(canvas, 0, 0, mp4W, mp4H);
+          src = mp4Canvas;
+        }
+        const vf = new VideoFrame(src, { timestamp: (f - 1) * 1e6 / fps, duration: 1e6 / fps });
         encoder.encode(vf, { keyFrame: f % Math.max(1, Math.round(fps / 2)) === 1 });
         vf.close();
         while (encoder.encodeQueueSize > 10) await sleep(2);
@@ -590,23 +598,74 @@ async function recordWebm(canvases, fps, onProgress) {
 }
 
 // ------------------------------------------------------------------- codec --
-async function pickCodec(w, h) {
-  // High-profile H.264 first (widest MP4 compatibility); large quilt sizes
-  // (e.g. 2816×6400) need high levels, so try 5.x before 4.x.
-  const candidates = [
-    "avc1.640034", "avc1.640032", "avc1.64002a", "avc1.640028",
-    "avc1.4d002a", "avc1.4d0028", "avc1.420035", "avc1.42001f",
-    "hvc1.1.6.L153.B0", "vp09.00.10.08",
-  ];
-  // pass 1: with exact size (checks encoder level)
-  for (const codec of candidates) {
-    const s = await VideoEncoder.isConfigSupported({ codec, width: w, height: h });
-    if (s.supported) return codec;
+// The MP4 is a preview of the quilt frames. For it to play in QuickTime AND
+// VLC (and everything else), H.264-in-MP4 is the safest choice. But H.264 caps
+// the coded area at ~9.4 MP/frame (level 6.2); a 4×5 quilt of 704×1280 tiles is
+// 18 MP, so it exceeds even the top level. Strategy: prefer H.264 at full res,
+// then HEVC at full res, then H.264 *downscaled* to fit level 5.2 (~6.3 MP),
+// then VP9. The quilt PNG composites always stay full-res.
+const H264_MAX_MB = 24576; // H.264 level 5.2 max coded area (16×16 macroblocks)
+
+function familyOf(codec) {
+  return codec.startsWith("avc") ? "avc"
+    : codec.startsWith("hvc") || codec.startsWith("hev") ? "hevc"
+    : codec.startsWith("vp") ? "vp9"
+    : codec.startsWith("av") ? "av1"
+    : "avc";
+}
+
+// Actually try to encode one frame (isConfigSupported can be conservative).
+async function canEncode(codec, w, h, fps) {
+  try {
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const ctx = c.getContext("2d", { alpha: false });
+    const g = ctx.createLinearGradient(0, 0, w, h);
+    g.addColorStop(0, "#123"); g.addColorStop(1, "#f80");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    let ok = true, bytes = 0;
+    const enc = new VideoEncoder({
+      output: (ch) => { bytes += ch.byteLength; },
+      error: () => { ok = false; },
+    });
+    enc.configure({ codec, width: w, height: h, framerate: fps, bitrate: Math.max(2_000_000, (w * h * fps) / 40) });
+    const vf = new VideoFrame(c, { timestamp: 0, duration: 1e6 / fps });
+    enc.encode(vf, { keyFrame: true });
+    vf.close();
+    await enc.flush();
+    enc.close();
+    return ok && bytes > 0;
+  } catch { return false; }
+}
+
+async function pickMp4Config(W, H, fps) {
+  const mb = (w, h) => Math.ceil(w / 16) * Math.ceil(h / 16);
+  const even = (x) => Math.max(2, Math.floor(x / 2) * 2);
+
+  // H.264 target size: full res if it fits level 5.2, else downscaled to fit.
+  let h264W = W, h264H = H;
+  if (mb(W, H) > H264_MAX_MB) {
+    const s = Math.sqrt(H264_MAX_MB / mb(W, H)) * 0.98;
+    h264W = even(W * s); h264H = even(H * s);
+    while (mb(h264W, h264H) > H264_MAX_MB) { h264W = even(h264W - 16); h264H = even(h264H - 16); }
   }
-  // pass 2: size-agnostic (some implementations only check the codec string)
-  for (const codec of candidates) {
-    const s = await VideoEncoder.isConfigSupported({ codec });
-    if (s.supported) return codec;
+  const h264Scale = h264W / W;
+
+  const H264 = "avc1.640034"; // High profile, level 5.2 (most permissive common level)
+  const HEVC = ["hvc1.1.6.L93.B0", "hvc1.1.6.L120.B0"];
+  const VP9 = "vp09.00.10.08";
+
+  const cands = [
+    [H264, W, H, 1],                 // 1) H.264 full-res
+    ...HEVC.map((c) => [c, W, H, 1]), // 2) HEVC full-res
+    [H264, h264W, h264H, h264Scale],  // 3) H.264 downscaled to fit level 5.2
+    [VP9, W, H, 1],                   // 4) VP9 full-res
+  ];
+
+  for (const [codec, w, h, scale] of cands) {
+    if (await canEncode(codec, w, h, fps)) {
+      return { codec, family: familyOf(codec), scale, w, h };
+    }
   }
   throw new Error("No supported video codec found");
 }

@@ -75,6 +75,12 @@ you pick.
   results as downloads plus a single ZIP.
 - **MP4 encoding** uses WebCodecs (`VideoEncoder` + the bundled `mp4-muxer`); if
   WebCodecs is unavailable it falls back to `MediaRecorder` (WebM).
+- **Player-compatible MP4:** the picker prefers H.264 (plays in QuickTime, VLC,
+  and everything else), then HEVC, then VP9. H.264 caps the coded area at
+  ~9.4 MP/frame, so very large quilts (e.g. 2816×6400 = 18 MP) get their MP4
+  *preview* downscaled to fit H.264 level 5.2 (~6.3 MP). The quilt PNG
+  composites and the per-frame `frames/` still stay full-resolution, so the
+  Looking Glass output is unaffected — only the preview video is smaller.
 
 ### Browser vs. local-server version
 
