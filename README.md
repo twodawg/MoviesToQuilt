@@ -76,13 +76,16 @@ you pick.
 - **MP4 encoding** uses WebCodecs (`VideoEncoder` + the bundled `mp4-muxer`); if
   WebCodecs is unavailable it falls back to `MediaRecorder` (WebM).
 - **Full-res MP4 download + lightweight preview:** the download link delivers
-  a full-resolution MP4 (H.264 if it fits, else HEVC, else VP9 — each
-  test-encoded with a real frame to confirm the browser can produce it), while
-  the on-page `<video>` plays a lighter H.264 preview so the page stays snappy.
-  H.264 caps the coded area at ~6.3 MP (level 5.2); when the quilt is bigger
-  than that (e.g. 4×5 tiles of 704×1280 = 18 MP), the download falls back to
-  HEVC/VP9 at full size and the preview is downscaled to fit H.264. The quilt
-  PNG composites and the per-frame `frames/` are always full-resolution, so the
+  a full-resolution MP4 (H.264 if it fits, else **HEVC**, else AV1, else VP9 —
+  each test-encoded with a real frame to confirm the browser can produce it),
+  while the on-page `<video>` plays a lighter H.264 preview so the page stays
+  snappy. H.264 caps the coded area at ~6.3 MP (level 5.2); when the quilt is
+  bigger than that (e.g. 4×5 tiles of 704×1280 = 18 MP), the download falls
+  back to full-res HEVC/AV1/VP9 and the preview is downscaled to fit H.264.
+  HEVC (H.265) is preferred for the download because it's the only large-res
+  codec that plays natively in **both QuickTime and VLC** (VP9/AV1 are
+  VLC-friendly fallbacks for browsers without a HEVC encoder). The quilt PNG
+  composites and the per-frame `frames/` are always full-resolution, so the
   Looking Glass output is unaffected.
 
 ### Browser vs. local-server version
